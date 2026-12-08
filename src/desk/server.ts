@@ -1,8 +1,10 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { DeskFault, MAX_PACKET, type FaultCode } from '../protocol/format.js';
+import { LOGGER_MAX_PACKET } from '../protocol/logger.js';
 import { CollectionDesk } from './desk.js';
-import { body, clearance, handoff, institution, instrument, jsonBody, loan, numericParameter,
-  registerFilter } from './http-input.js';
+import { body, clearance, handoff, institution, instrument, jsonBody, loan,
+  numericParameter, registerFilter, acceptanceRequest, evaluationTime, optionalQueryTime,
+  positionRule, reconfirmation, transitBatch, transitItem } from './http-input.js';
 
 const failureStatus: Record<FaultCode, number> = {
   invalid: 400,
@@ -68,6 +70,57 @@ async function route(desk: CollectionDesk, req: IncomingMessage, res: ServerResp
     if (handoffId) {
       return send(res, 200, desk.custody.receipt(handoffId));
     }
+
+    if (path === '/positions') {
+      return send(res, 200, desk.transit.listPositions());
+    }
+    const positionId = pathId(path, /^\/positions\/([^/]+)$/);
+    if (positionId) {
+      return send(res, 200, desk.transit.getPosition(positionId));
+    }
+    if (path === '/transit-batches') {
+      return send(res, 200, desk.transit.listBatches());
+    }
+    const batchId = pathId(path, /^\/transit-batches\/([^/]+)$/);
+    if (batchId) {
+      return send(res, 200, desk.transit.getBatch(batchId));
+    }
+    if (path === '/items') {
+      const at = optionalQueryTime(url.searchParams, 'at');
+      return send(res, 200, at === undefined ? desk.transit.listItems()
+        : desk.transit.listItemsWithDecisions(at));
+    }
+    const itemDecision = pathId(path, /^\/items\/([^/]+)\/decision$/);
+    if (itemDecision) {
+      const at = optionalQueryTime(url.searchParams, 'at') ?? Date.now();
+      return send(res, 200, desk.transit.decide(itemDecision, at));
+    }
+    const itemHistory = pathId(path, /^\/items\/([^/]+)\/history$/);
+    if (itemHistory) {
+      const after = numericParameter(url.searchParams, 'after', 0, 0, Number.MAX_SAFE_INTEGER);
+      const limit = numericParameter(url.searchParams, 'limit', 50, 1, 200);
+      return send(res, 200, desk.transit.history(itemHistory, after, limit));
+    }
+    const itemId = pathId(path, /^\/items\/([^/]+)$/);
+    if (itemId) {
+      return send(res, 200, desk.transit.itemView(itemId, optionalQueryTime(url.searchParams, 'at')));
+    }
+    const loggerReport = pathId(path, /^\/logger-packets\/([^/]+)\/report$/);
+    if (loggerReport) {
+      return send(res, 200, desk.transit.loggerPacketReport(loggerReport));
+    }
+    const loggerPacket = pathId(path, /^\/logger-packets\/([^/]+)\/packet$/);
+    if (loggerPacket) {
+      return send(res, 200, desk.transit.loggerPacketBytes(loggerPacket));
+    }
+    const acceptanceReceipt = pathId(path, /^\/acceptances\/([^/]+)\/receipt$/);
+    if (acceptanceReceipt) {
+      return send(res, 200, desk.transit.acceptanceReceipt(acceptanceReceipt));
+    }
+    const acceptanceId = pathId(path, /^\/acceptances\/([^/]+)$/);
+    if (acceptanceId) {
+      return send(res, 200, desk.transit.acceptanceDocument(acceptanceId));
+    }
   }
   if (req.method === 'POST') {
     if (path === '/institutions') {
@@ -98,6 +151,42 @@ async function route(desk: CollectionDesk, req: IncomingMessage, res: ServerResp
     if (path === '/handoffs') {
       const request = handoff(await jsonBody(req));
       const issued = desk.custody.issue(request);
+      return send(res, issued.repeated ? 200 : 201, issued.receipt);
+    }
+
+    if (path === '/positions') {
+      const input = positionRule(await jsonBody(req));
+      desk.transit.registerPosition(input);
+      return send(res, 201, { id: input.id });
+    }
+    if (path === '/transit-batches') {
+      const input = transitBatch(await jsonBody(req));
+      desk.transit.registerBatch(input);
+      return send(res, 201, { id: input.id });
+    }
+    if (path === '/items') {
+      const input = transitItem(await jsonBody(req));
+      desk.transit.registerItem(input);
+      return send(res, 201, { id: input.id });
+    }
+    if (path === '/logger-packets') {
+      const bytes = await body(req, LOGGER_MAX_PACKET, 'application/octet-stream');
+      const result = desk.transit.uploadLoggerPacket(bytes);
+      return send(res, result.repeated ? 200 : 201, result);
+    }
+    const itemEvaluate = pathId(path, /^\/items\/([^/]+)\/evaluate$/);
+    if (itemEvaluate) {
+      const at = evaluationTime(await jsonBody(req));
+      return send(res, 200, desk.transit.review(itemEvaluate, at));
+    }
+    const itemReconfirm = pathId(path, /^\/items\/([^/]+)\/reconfirm$/);
+    if (itemReconfirm) {
+      const input = reconfirmation(await jsonBody(req));
+      return send(res, 200, desk.transit.recordReconfirmation(itemReconfirm, input));
+    }
+    if (path === '/acceptances') {
+      const request = acceptanceRequest(await jsonBody(req));
+      const issued = desk.transit.issueAcceptance(request);
       return send(res, issued.repeated ? 200 : 201, issued.receipt);
     }
   }

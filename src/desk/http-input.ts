@@ -4,6 +4,13 @@ import { METRICS, type Metric } from '../protocol/survey.js';
 import type { Clearance } from '../conservation/assessment.js';
 import type { HandoffRequest } from '../custody/handoff.js';
 import type { Institution, Instrument, LoanPlan, ZonePolicy } from '../register/catalog.js';
+import type {
+  AcceptanceIssueRequest,
+  PositionInput,
+  ReconfirmationInput,
+  TransitBatchInput,
+  TransitItemInput,
+} from '../transit/office.js';
 import type { RegisterFilter } from './desk.js';
 
 const JSON_BYTES = 48 * 1024;
@@ -161,4 +168,70 @@ export function registerFilter(query: URLSearchParams): RegisterFilter {
     result.before = numericParameter(query, 'before', 0, 0, 8_640_000_000_000_000);
   }
   return result;
+}
+
+function optionalNumber(input: JsonObject, field: string): number | null {
+  if (!(field in input) || input[field] === null) {
+    return null;
+  }
+  return number(input, field);
+}
+
+export function positionRule(input: JsonObject): PositionInput {
+  return {
+    id: string(input, 'id'),
+    displayName: string(input, 'displayName'),
+    maxContinuousMs: number(input, 'maxContinuousMs'),
+    receiveTimeoutMs: optionalNumber(input, 'receiveTimeoutMs'),
+    receiptHumidityMax: optionalNumber(input, 'receiptHumidityMax'),
+  };
+}
+
+export function transitBatch(input: JsonObject): TransitBatchInput {
+  return {
+    id: string(input, 'id'),
+    label: string(input, 'label'),
+    dampStartAt: number(input, 'dampStartAt'),
+    dampEndAt: number(input, 'dampEndAt'),
+    arrivedAt: number(input, 'arrivedAt'),
+  };
+}
+
+export function transitItem(input: JsonObject): TransitItemInput {
+  return {
+    id: string(input, 'id'),
+    label: string(input, 'label'),
+    batchId: string(input, 'batchId'),
+    positionId: string(input, 'positionId'),
+    receiptHumidity: optionalNumber(input, 'receiptHumidity'),
+  };
+}
+
+export function reconfirmation(input: JsonObject): ReconfirmationInput {
+  return {
+    reviewer: string(input, 'reviewer'),
+    evidence: string(input, 'evidence'),
+    decidedAt: number(input, 'decidedAt'),
+  };
+}
+
+export function acceptanceRequest(input: JsonObject): AcceptanceIssueRequest {
+  return {
+    id: string(input, 'id'),
+    itemId: string(input, 'itemId'),
+    signer: string(input, 'signer'),
+    seal: string(input, 'seal'),
+    issuedAt: number(input, 'issuedAt'),
+  };
+}
+
+export function evaluationTime(input: JsonObject): number {
+  return number(input, 'at');
+}
+
+export function optionalQueryTime(query: URLSearchParams, field: string): number | undefined {
+  if (!query.has(field)) {
+    return undefined;
+  }
+  return numericParameter(query, field, 0, 0, 8_640_000_000_000_000);
 }

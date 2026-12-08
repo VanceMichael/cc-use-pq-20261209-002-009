@@ -3,6 +3,7 @@ import { Custody } from '../custody/handoff.js';
 import { Catalogue } from '../register/catalog.js';
 import { CollectionDatabase } from '../register/database.js';
 import { Intake } from '../register/intake.js';
+import { TransitOffice } from '../transit/office.js';
 import { integer } from '../protocol/format.js';
 
 export interface LoanEvent {
@@ -24,6 +25,7 @@ export class CollectionDesk {
   readonly conservation: Conservation;
   readonly intake: Intake;
   readonly custody: Custody;
+  readonly transit: TransitOffice;
   private readonly db: CollectionDatabase;
 
   constructor(location: string, key: Buffer) {
@@ -33,6 +35,7 @@ export class CollectionDesk {
       this.conservation = new Conservation(this.db, this.catalogue);
       this.intake = new Intake(this.db, this.catalogue, this.conservation);
       this.custody = new Custody(this.db, this.catalogue, this.conservation, key);
+      this.transit = new TransitOffice(this.db, key);
     } catch (error) {
       this.db.close();
       throw error;

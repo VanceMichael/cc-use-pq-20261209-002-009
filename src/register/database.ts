@@ -92,7 +92,90 @@ CREATE TABLE IF NOT EXISTS actions (
   action_time INTEGER NOT NULL
 ) STRICT;`;
 
-const schemaVersion = 1;
+const transitSchema = `
+CREATE TABLE IF NOT EXISTS positions (
+  id TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  max_continuous_ms INTEGER NOT NULL CHECK(max_continuous_ms >= 0),
+  receive_timeout_ms INTEGER CHECK(receive_timeout_ms IS NULL OR receive_timeout_ms >= 0),
+  receipt_humidity_max INTEGER CHECK(receipt_humidity_max IS NULL OR receipt_humidity_max >= 0)
+) STRICT;
+CREATE TABLE IF NOT EXISTS transit_batches (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  damp_start_at INTEGER NOT NULL,
+  damp_end_at INTEGER NOT NULL,
+  arrived_at INTEGER NOT NULL,
+  CHECK(damp_end_at > damp_start_at)
+) STRICT;
+CREATE TABLE IF NOT EXISTS transit_items (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  batch_id TEXT NOT NULL REFERENCES transit_batches(id),
+  position_id TEXT NOT NULL REFERENCES positions(id),
+  receipt_humidity INTEGER CHECK(receipt_humidity IS NULL OR receipt_humidity >= 0),
+  acceptance_id TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS logger_packets (
+  id TEXT PRIMARY KEY,
+  batch_id TEXT NOT NULL REFERENCES transit_batches(id),
+  logger_id TEXT NOT NULL,
+  uploaded_at INTEGER NOT NULL,
+  fingerprint TEXT NOT NULL,
+  report_json TEXT NOT NULL,
+  packet BLOB NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS logger_segments (
+  segment_id TEXT PRIMARY KEY,
+  packet_id TEXT NOT NULL REFERENCES logger_packets(id),
+  batch_id TEXT NOT NULL REFERENCES transit_batches(id),
+  logger_id TEXT NOT NULL,
+  start_at INTEGER NOT NULL,
+  end_at INTEGER NOT NULL,
+  humidity INTEGER,
+  fingerprint TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS segment_batch_timeline ON logger_segments(batch_id, start_at);
+CREATE TABLE IF NOT EXISTS logger_segment_issues (
+  sequence INTEGER PRIMARY KEY,
+  packet_id TEXT NOT NULL REFERENCES logger_packets(id),
+  index_no INTEGER NOT NULL,
+  segment_id TEXT,
+  status TEXT NOT NULL CHECK(status IN ('corrupt','contradictory')),
+  code TEXT NOT NULL,
+  message TEXT NOT NULL,
+  offset INTEGER
+) STRICT;
+CREATE TABLE IF NOT EXISTS reconfirmations (
+  item_id TEXT PRIMARY KEY REFERENCES transit_items(id),
+  reviewer TEXT NOT NULL,
+  evidence TEXT NOT NULL,
+  decided_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS acceptances (
+  id TEXT PRIMARY KEY,
+  request_sha TEXT NOT NULL,
+  item_id TEXT NOT NULL UNIQUE REFERENCES transit_items(id),
+  issued_at INTEGER NOT NULL,
+  receipt BLOB NOT NULL,
+  document_json TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS transit_decisions (
+  sequence INTEGER PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES transit_items(id),
+  evaluated_at INTEGER NOT NULL,
+  verdict TEXT NOT NULL CHECK(verdict IN ('accept','supplement','dispose')),
+  report_json TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS transit_actions (
+  sequence INTEGER PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES transit_items(id),
+  action TEXT NOT NULL,
+  reference TEXT NOT NULL,
+  action_time INTEGER NOT NULL
+) STRICT;`;
+
+const schemaVersion = 2;
 
 export class CollectionDatabase {
   readonly query: DatabaseSync;
@@ -102,12 +185,20 @@ export class CollectionDatabase {
     try {
       this.query.exec('PRAGMA busy_timeout=1500; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
       const row = this.query.prepare('PRAGMA user_version').get();
-      if (row?.user_version === 0) {
+      const version = Number(row?.user_version ?? 0);
+      if (version === 0) {
         this.write(() => {
           this.query.exec(schema);
+          this.query.exec(transitSchema);
           this.query.exec(`PRAGMA user_version = ${schemaVersion}`);
         });
-      } else if (row?.user_version !== schemaVersion) {
+      } else if (version === 1) {
+        // Additive upgrade for snapshots created before the humid-zone transit flow.
+        this.write(() => {
+          this.query.exec(transitSchema);
+          this.query.exec(`PRAGMA user_version = ${schemaVersion}`);
+        });
+      } else if (version !== schemaVersion) {
         throw new DeskFault('unavailable', 'database schema version is unsupported');
       }
     } catch (error) {
